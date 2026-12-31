@@ -1,0 +1,72 @@
+name: Unpack bot zip
+
+on:
+  push:
+    paths:
+      - "bot.zip"
+  workflow_dispatch:
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Decompresser et remonter a la racine
+        run: |
+          set -euo pipefail
+          if [ ! -f bot.zip ]; then
+            echo "bot.zip absent, rien a faire"
+            exit 0
+          fi
+          rm -rf /tmp/bot
+          mkdir -p /tmp/bot
+          unzip -o bot.zip -d /tmp/bot
+
+          src=/tmp/bot
+          # Descend tant qu'il n'y a qu'un dossier et pas encore le projet
+          for _ in 1 2 3 4; do
+            if [ -f "$src/requirements.txt" ] || [ -f "$src/vercel.json" ] || [ -d "$src/app" ]; then
+              break
+            fi
+            mapfile -t entries < <(find "$src" -mindepth 1 -maxdepth 1 -printf '%p\n')
+            if [ "${#entries[@]}" -eq 1 ] && [ -d "${entries[0]}" ]; then
+              src="${entries[0]}"
+              continue
+            fi
+            found=""
+            while IFS= read -r dir; do
+              if [ -f "$dir/requirements.txt" ] || [ -f "$dir/vercel.json" ] || [ -d "$dir/app" ]; then
+                found="$dir"
+                break
+              fi
+            done < <(find "$src" -mindepth 1 -maxdepth 3 -type d)
+            if [ -n "$found" ]; then
+              src="$found"
+            fi
+            break
+          done
+
+          echo "Racine du projet: $src"
+          test -d "$src/app" || test -f "$src/requirements.txt"
+          rm -rf "$src/.git"
+          cp -a "$src"/. .
+          rm -f bot.zip
+          rm -rf /tmp/bot
+
+      - name: Enregistrer les fichiers
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Aucun changement"
+            exit 0
+          fi
+          git commit -m "Import du bot [skip ci]"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
